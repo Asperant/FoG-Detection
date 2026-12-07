@@ -31,6 +31,7 @@ THRESHOLDS = np.round(np.arange(0.05, 0.9501, 0.025), 3).tolist()
 FEATURE_COUNTS = [10, 20, 30, 50, 80, 120]
 RAW_EVENT_MIN_COVERAGE = 0.5
 UNSCORED_PREDICTION_OVERLAP_FRACTION = 0.5
+EVENT_OVERLAP_FRACTION_EPSILON = 1e-9
 SENSOR_CONFIGS = {
     "S1_all_24": lambda name: True,
     "S2_both_ankles_12": lambda name: name.startswith(("ankleL_", "ankleR_")),
@@ -1091,7 +1092,7 @@ def match_events(ground_truth: list[dict[str, Any]], predictions: list[dict[str,
                 pred = predictions[pred_index]
                 overlap = _interval_overlap((gt["start"], gt["end"]), (pred["start"], pred["end"]))
                 fraction = overlap / duration
-                if fraction >= minimum_gt_overlap: scores[i, j] = fraction
+                if fraction + EVENT_OVERLAP_FRACTION_EPSILON >= minimum_gt_overlap: scores[i, j] = fraction
         rows, cols = linear_sum_assignment(scores, maximize=True)
         used_gt, used_pred = set(), set()
         for i, j in zip(rows, cols):
@@ -1155,7 +1156,7 @@ def _evaluate_event_predictions(raw: pd.DataFrame, all_windows: pd.DataFrame, pr
         overlap_seconds = sum(end - start for start, end in overlap_intervals)
         predicted_duration = max(interval[1] - interval[0], 1e-12)
         overlap_fraction = min(1.0, overlap_seconds / predicted_duration)
-        if overlap_fraction + 1e-9 >= UNSCORED_PREDICTION_OVERLAP_FRACTION:
+        if overlap_fraction + EVENT_OVERLAP_FRACTION_EPSILON >= UNSCORED_PREDICTION_OVERLAP_FRACTION:
             unscored_prediction_overlaps[pi] = (overlap_fraction, len(overlapping))
     unscored_predictions = set(unscored_prediction_overlaps)
     false_positive = [pi for pi in unmatched_predictions if pi not in unscored_predictions]
@@ -1194,6 +1195,7 @@ def run_d14_event_evaluation(config: dict[str, Any] | None = None) -> dict[str, 
         **config["D14_event_matching"],
         "minimum_processed_event_coverage": RAW_EVENT_MIN_COVERAGE,
         "unscored_prediction_overlap_fraction_threshold": UNSCORED_PREDICTION_OVERLAP_FRACTION,
+        "overlap_fraction_numerical_tolerance": EVENT_OVERLAP_FRACTION_EPSILON,
     }
     _save_stage_config("D14_event_level", protocol)
     from fog_detection.eda import load_sensor_data
@@ -1212,7 +1214,7 @@ def run_d14_event_evaluation(config: dict[str, Any] | None = None) -> dict[str, 
         files = [_paths(source_stage, fold["fold"])[2] for fold in folds]
         frames = [pd.read_csv(path) for path in files]
         predictions = pd.concat(frames, ignore_index=True)
-        metrics, detail = _evaluate_event_predictions(raw, all_windows, predictions, label_col, .5)
+        metrics, detail = _evaluate_event_predictions(raw, all_windows, predictions, label_col, float(protocol["minimum_temporal_overlap"]))
         summaries.append({"model": model_name, **metrics})
         for row in detail: all_details.append({"model": model_name, **row})
         print(f"D14 {model_name}: event recall={metrics['event_recall']}, false-positive events={metrics['false_positive_events']}", flush=True)

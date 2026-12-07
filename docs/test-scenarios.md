@@ -18,7 +18,7 @@
 16. Multi-scale CNN output shape, stable logits focal loss, and train-only CNN normalization/class weights are checked.
 17. Sensor ablation retains the identical `window_id` set; coverage-only candidate window gains are reported separately and are not treated as model scores.
 18. Ensemble weights are nonnegative, sum to one, and are selected only with validation predictions.
-19. Event matching is one-to-one, uses a fixed overlap rule, maps sensor-invalid subsegments to their raw continuous time component, and resets at timestamp gaps.
+19. Event matching is one-to-one, uses the configured overlap threshold with a recorded 1e-9 fraction tolerance, maps sensor-invalid subsegments to their raw continuous time component, and resets at timestamp gaps.
 20. Pooled OOF validation requires all 8,988 expected test window IDs exactly once per model/variant.
 21. Advanced runs preserve baseline result and checkpoint SHA256 values and raw dataset checksums.
 22. An event prediction is unscored only when at least 50% of its duration overlaps raw FoG events with under-50% processed coverage; mostly No-FoG predictions remain false alarms.

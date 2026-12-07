@@ -217,6 +217,21 @@ def test_event_matching_is_one_to_one_and_obeys_overlap_threshold():
     assert matches[0][2] == pytest.approx(1.0)
 
 
+def test_event_matching_applies_configured_threshold_with_float_tolerance():
+    from fog_detection.advanced import match_events
+    common = {"subject_id": 1, "session_id": 1, "task_id": 1, "segment_id": "1-1-1-0"}
+    gt = [{**common, "start": 1 / 60, "end": 2 / 60}]
+    boundary_prediction = [{**common, "start": 1.5 / 60, "end": 2.5 / 60}]
+    matches, missed, unmatched = match_events(gt, boundary_prediction, minimum_gt_overlap=.5)
+    assert len(matches) == 1
+    assert missed == []
+    assert unmatched == []
+    matches, missed, unmatched = match_events(gt, boundary_prediction, minimum_gt_overlap=.75)
+    assert matches == []
+    assert missed == [0]
+    assert unmatched == [0]
+
+
 def test_raw_events_split_at_time_gaps_and_keep_activity_separate_from_task():
     from fog_detection.advanced import extract_raw_events
     raw = pd.DataFrame({
