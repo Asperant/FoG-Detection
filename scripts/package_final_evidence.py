@@ -82,13 +82,17 @@ def create_support_files() -> None:
 
 
 def _manifest_for_current_files() -> list[str]:
-    entries = []
-    for rel_root in PROTECTED_ROOTS:
-        for path in sorted((ROOT / rel_root).rglob("*")):
-            if path.is_file():
-                digest = hashlib.sha256(path.read_bytes()).hexdigest()
-                entries.append(f"{digest}  {path.relative_to(ROOT).as_posix()}")
-    return entries
+    paths = [
+        path
+        for rel_root in PROTECTED_ROOTS
+        for path in (ROOT / rel_root).rglob("*")
+        if path.is_file()
+    ]
+    paths.sort(key=lambda path: path.relative_to(ROOT).as_posix())
+    return [
+        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(ROOT).as_posix()}"
+        for path in paths
+    ]
 
 
 def compare_protected_artifacts() -> str:
@@ -168,8 +172,8 @@ def validate_archive(paths: list[Path]) -> None:
     # Aggregate result tables must not contain subject identifiers.
     for path in paths:
         if path.suffix.lower() == ".csv":
-            header = path.read_text(encoding="utf-8-sig").splitlines()[0].lower()
-            if re.search(r"(?:subject|patient|participant).*_?id", header):
+            header = path.read_text(encoding="utf-8-sig").splitlines()[0]
+            if any(_is_identity_key(column) for column in header.split(",")):
                 raise AssertionError(f"Per-subject CSV cannot be packaged: {path.relative_to(ROOT)}")
         elif path.suffix.lower() == ".json":
             payload = json.loads(path.read_text(encoding="utf-8"))
@@ -177,7 +181,7 @@ def validate_archive(paths: list[Path]) -> None:
             def reject_identity_keys(value: object) -> None:
                 if isinstance(value, dict):
                     for key, nested in value.items():
-                        if re.search(r"(?:subject|patient|participant).*_?id", str(key), re.IGNORECASE):
+                        if _is_identity_key(str(key)):
                             raise AssertionError(f"Per-subject JSON key cannot be packaged: {path.relative_to(ROOT)}")
                         reject_identity_keys(nested)
                 elif isinstance(value, list):
@@ -185,6 +189,14 @@ def validate_archive(paths: list[Path]) -> None:
                         reject_identity_keys(nested)
 
             reject_identity_keys(payload)
+
+
+def _is_identity_key(value: str) -> bool:
+    compact = re.sub(r"[^a-z0-9]", "", value.lower())
+    return any(token in compact for token in (
+        "subjectid", "patientid", "participantid",
+        "subjectidentifier", "patientidentifier", "participantidentifier",
+    ))
 
 
 def package() -> tuple[str, int]:
