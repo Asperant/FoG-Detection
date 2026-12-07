@@ -61,3 +61,10 @@
 - Impact: window post-processing and `sosfiltfilt` can make offline onset offsets look like real-time latency.
 - Likelihood: medium
 - Mitigation: keep smoothing causal within each segment, report onset differences as offline quantities, and state that raw filtering remains non-causal.
+
+## R10 — Sensor coverage mistaken for sensor performance
+- Category: scientific validity / data coverage
+- Impact: higher event support for one sensor configuration could be misreported as better FoG detection or clinical substitutability.
+- Likelihood: medium
+- Mitigation: report D15 as coverage-only, preserve the shared baseline identity set, and require sensor-specific model evaluation before making performance claims.
+- Status: disclosed; D16–D18 models were not run in Task 10.

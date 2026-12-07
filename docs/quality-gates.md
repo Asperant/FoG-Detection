@@ -16,6 +16,8 @@
 - Baseline preservation gate: compare baseline result/checkpoint SHA256 values with `artifacts/results/advanced/experiment_config.json`; never stage raw data, new checkpoints, result arrays, or figures.
 - Event evaluation gate: use the configured overlap threshold with a recorded 1e-9 fraction tolerance; distinguish timestamp-discontinuous recordings and sensor-invalid subsegments; report raw/evaluable event denominators and false alarms per evaluable no-FoG hour.
 - Event coverage gate: a prediction is unscored only when at least 50% of its duration overlaps raw FoG events below the processed-coverage threshold; partial incidental overlap remains a false alarm.
+- D15 sensor coverage gate: map baseline windows by recording key plus both endpoint timestamps; preserve baseline IDs and compare sensor data support separately from model performance. Attribute low event support using the recorded D14 interval semantics.
+- Evidence archive gate: package only explicit aggregate allowlisted files; reject subject/patient/participant identifier columns and per-window/per-event artifacts; record test results and protected-file checksum comparison, then verify ZIP CRC and member list.
 - Cost reporting gate: when candidate-search duration already includes model fits, the cost plot uses that recorded total without adding selected-model fit time again.
 - Summary completeness gate: `oof_manifest.json` is `complete` only when all required D4-D13 model variants pass exact-once pooled OOF validation; otherwise it lists missing variants and says `partial`.
 - Presentation gate: identify this as exploratory model development, report threshold and fold variability, and disclose offline `sosfiltfilt` preprocessing.

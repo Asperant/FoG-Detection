@@ -24,3 +24,5 @@
 22. An event prediction is unscored only when at least 50% of its duration overlaps raw FoG events with under-50% processed coverage; mostly No-FoG predictions remain false alarms.
 23. The pooled summary manifest lists missing required model variants and reports `partial` until every D4-D13 variant is present.
 24. Model cost summaries use search totals that include candidate fits without adding the selected fit a second time.
+25. D15 maps baseline windows by recording key and both timestamps, keeps stable IDs under raw-row permutation, separates sensor-specific coverage, and attributes low event support to missing channels, short filter segments, or grid edges.
+26. Final evidence packaging uses an explicit aggregate allowlist, rejects subject/patient/participant identifier fields and per-window/per-event artifacts, records current test/checksum results, and verifies ZIP CRC and member uniqueness.
