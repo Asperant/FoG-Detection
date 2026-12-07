@@ -82,7 +82,7 @@ def run_experiments(raw_dir: Path | None = None, processed_dir: Path | None = No
     source_hash = sha256_file(raw_dir / "sensor_data.csv")
     process_key_path = processed_dir / "processing_input.json"
     # Input/config hash is checked before reusing local processed windows.
-    process_key = hashlib.sha256(json.dumps({"source_hash": source_hash, "config": ProcessingConfig().__dict__, "version": 1}, sort_keys=True).encode()).hexdigest()
+    process_key = hashlib.sha256(json.dumps({"source_hash": source_hash, "config": ProcessingConfig().__dict__, "version": 2}, sort_keys=True).encode()).hexdigest()
     summary_path = processed_dir / "preprocessing_summary.json"
     cached = False
     if (processed_dir / "windows.npz").exists() and (processed_dir / "window_metadata.csv").exists() and summary_path.exists() and process_key_path.exists():
@@ -91,7 +91,7 @@ def run_experiments(raw_dir: Path | None = None, processed_dir: Path | None = No
     if not cached:
         frame = load_sensor_data(raw_dir / "sensor_data.csv")
         process_dataset(frame, processed_dir, input_hash=source_hash)
-        _save_json(process_key_path, {"process_key": process_key, "source_sha256": source_hash})
+        _save_json(process_key_path, {"process_key": process_key, "source_sha256": source_hash, "processing_implementation_version": 2})
     windows, metadata, channels, window_cache_key = load_windows(processed_dir)
     preprocessing_report = json.loads(summary_path.read_text())
     if preprocessing_report["windows"]["subjects_without_windows"]:
@@ -263,7 +263,8 @@ def run_experiments(raw_dir: Path | None = None, processed_dir: Path | None = No
         for sid, group in model_oof.groupby("subject_id", sort=True):
             patient_metrics.append({"model": model_name, "subject_id": int(sid), **binary_metrics(group["true_label"], group["predicted_label"], group["predicted_probability"])})
     pd.DataFrame(patient_metrics).to_csv(result_dir / "patient_metrics.csv", index=False)
-    feature_frame = pd.DataFrame(all_importance)
+    feature_records = [{"model": model_name, **row} for model_name, rows in all_importance.items() for row in rows]
+    feature_frame = pd.DataFrame(feature_records)
     if not feature_frame.empty:
         feature_frame.to_csv(result_dir / "feature_importance.csv", index=False)
     report = {"status": "smoke_only" if smoke else "complete", "raw_checksums": raw_checksums, "source_sha256": source_hash, "window_cache_key": window_cache_key, "feature_cache_key": feature_key, "split_key": split_key, "sample_count": len(windows), "window_count": len(metadata), "selected_channels": channels, "feature_count": len(feature_names), "feature_names": feature_names, "split_manifest": str(split_path), "model_summaries": summaries, "model_comparison": [{"model": name, **{metric: summaries[name]["pooled_oof"].get(metric) for metric in ("accuracy", "precision", "recall_sensitivity", "specificity", "f1", "roc_auc", "average_precision", "balanced_accuracy")}} for name in MODEL_NAMES], "majority_class_baseline_by_fold": majority, "majority_class_baseline_pooled_oof": majority_metrics, "patient_metrics_csv": str(result_dir / "patient_metrics.csv"), "oof_csv": str(result_dir / "oof_predictions.csv"), "feature_methodology": {"per_channel_features": list(FEATURE_NAMES), "features_per_channel": 10, "additional_freezing_index_features": "selected ankle accelerometer x/y/z axes plus acceleration magnitude per ankle placement present", "fft": "unwindowed rFFT; one-sided power |X[k]|^2/N with interior positive-frequency bins doubled; sum of bins equals time-domain sum(x^2) by Parseval", "frequency_resolution_hz": 0.5, "signal_energy": "sum(x[n]^2)", "rms": "sqrt(mean(x[n]^2))", "band_power": "sum one-sided spectral power for bins in band", "locomotion_band_hz": "0.5 <= f < 3", "freezing_band_hz": "3 <= f <= 8", "freezing_index": "freezing_band_power / locomotion_band_power", "freezing_index_epsilon": 1e-12, "near_zero_denominator": "FI set to 0 when locomotion band power <= epsilon; no infinite ratios", "axis_orientation": "axis letters retained; no unverified vertical-axis interpretation"}, "metrics_definitions": {"accuracy": "(TP+TN)/N", "precision": "TP/(TP+FP)", "recall_sensitivity": "TP/(TP+FN)", "specificity": "TN/(TN+FP)", "f1": "2*precision*recall/(precision+recall)", "roc_auc": "area under ROC from probabilities", "average_precision": "step-wise weighted mean of precision over recall increments; reported as AP, not trapezoidal PR-AUC", "balanced_accuracy": "(sensitivity+specificity)/2", "miss_rate": "FN/(TP+FN)", "false_alarm_rate": "FP/(FP+TN)"}}
@@ -292,7 +293,7 @@ def make_figures(raw_dir: Path, processed_dir: Path, result_dir: Path, figure_di
     fig, axes = plt.subplots(2, 1, figsize=(8, 5))
     axes[0].plot(t, raw_x, label="Raw", linewidth=0.8)
     axes[0].plot(t, filtered_x, label="Filtered", linewidth=0.9)
-    axes[0].set(xlabel="Time (s)", ylabel=chosen_channel, title="Raw and zero-phase filtered window")
+    axes[0].set(xlabel="Time (s)", ylabel=chosen_channel, title=f"Raw and zero-phase filtered window (FoG label={int(meta.label)})")
     axes[0].legend()
     freq = np.fft.rfftfreq(120, 1 / 60)
     for x, label in ((raw_x, "Raw"), (filtered_x, "Filtered")):
@@ -306,6 +307,15 @@ def make_figures(raw_dir: Path, processed_dir: Path, result_dir: Path, figure_di
 
     # Window class and patient fold distributions.
     fig, ax = plt.subplots(figsize=(5, 3.5)); metadata.label.value_counts().sort_index().plot.bar(ax=ax, color=["#5577aa", "#bb6644"]); ax.set(xticklabels=["No-FoG", "FoG"], xlabel="Window class", ylabel="Windows", title="Processed window class distribution"); fig.tight_layout(); fig.savefig(figure_dir / "window_class_distribution.png", dpi=300); plt.close(fig)
+    from fog_detection.features import extract_features
+    feature_matrix, feature_names = extract_features(windows, channels)
+    fi_name = next((name for name in feature_names if name.endswith("acc_x__freezing_index")), None)
+    if fi_name is not None:
+        fi = feature_matrix[:, feature_names.index(fi_name)]
+        fig, ax = plt.subplots(figsize=(5.5, 4))
+        for label, name in ((0, "No-FoG"), (1, "FoG")):
+            ax.hist(fi[metadata.label.to_numpy() == label], bins=30, density=True, alpha=0.55, label=name)
+        ax.set(xlabel="Freezing Index (band-power ratio)", ylabel="Density", title=f"Ankle acceleration FI by window label ({fi_name.split('__')[0]})"); ax.legend(); fig.tight_layout(); fig.savefig(figure_dir / "freezing_index_class_distribution.png", dpi=300); plt.close(fig)
     manifest = json.loads((result_dir / "split_manifest.json").read_text())
     fold_rows = [{"subject": sid, "fold": f["fold"], "role": role} for f in manifest["folds"] for role in ("train_subjects", "validation_subjects", "test_subjects") for sid in f[role]]
     fold_df = pd.DataFrame(fold_rows).drop_duplicates()
@@ -351,6 +361,7 @@ def make_figures(raw_dir: Path, processed_dir: Path, result_dir: Path, figure_di
         fig, ax = plt.subplots(figsize=(8, 6)); ax.barh([x[0] for x in top][::-1], [x[1] for x in top][::-1]); ax.set(xlabel="Number of folds in top 20", title="mRMR selected features"); fig.tight_layout(); fig.savefig(figure_dir / "mrmr_top_features.png", dpi=300); plt.close(fig)
     imp = pd.read_csv(result_dir / "feature_importance.csv") if (result_dir / "feature_importance.csv").exists() else pd.DataFrame()
     if not imp.empty:
+        imp = imp[imp.model == MODEL_NAMES[0]]
         imp = imp.groupby("feature").importance.mean().nlargest(20).sort_values()
         fig, ax = plt.subplots(figsize=(8, 6)); imp.plot.barh(ax=ax); ax.set(xlabel="Mean RF feature importance", title="D1 Random Forest feature importance"); fig.tight_layout(); fig.savefig(figure_dir / "rf_feature_importance.png", dpi=300); plt.close(fig)
     histories = []
