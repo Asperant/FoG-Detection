@@ -5,7 +5,7 @@ import torch
 
 from fog_detection.evaluation import binary_metrics, make_splits, validate_oof
 from fog_detection.features import extract_features
-from fog_detection.models import FoGCNN
+from fog_detection.models import FoGCNN, fit_channel_scaler
 from fog_detection.preprocessing import (
     CHANNELS,
     ProcessingConfig,
@@ -55,6 +55,21 @@ def test_window_size_stride_label_and_record_boundaries(tmp_path):
     assert set(metadata.label.unique()) == {0, 1}
     assert metadata.groupby(["subject_id", "session_id"]).size().loc[(1, 1)] == metadata.groupby(["subject_id", "session_id"]).size().loc[(1, 2)]
     assert metadata.groupby("segment_id").size().max() * 30 + 90 <= 600
+    assert ((metadata.fog_ratio - 0.5).abs() < 1e-9).any()
+    assert (metadata.loc[(metadata.fog_ratio - 0.5).abs() < 1e-9, "label"] == 1).all()
+    first_segment = metadata[metadata.segment_id == metadata.segment_id.iloc[0]].sort_values("start_timestamp")
+    assert np.allclose(np.diff(first_segment.start_timestamp), 0.5)
+
+
+def test_short_gap_is_not_interpolated_across_timestamp_discontinuity(tmp_path):
+    frame = _frame(subjects=1)
+    frame.loc[300:, "timestamp"] += 1.0
+    frame.loc[299, "ankleL_acc_x"] = np.nan
+    report = process_dataset(frame, tmp_path, "gap-boundary")
+    windows, metadata, _, _ = load_windows(tmp_path)
+    assert report["filled_values_by_channel"]["ankleL_acc_x"] == 0
+    assert len(windows) > 0
+    assert not ((metadata.start_timestamp < 5.0) & (metadata.end_timestamp > 6.0)).any()
 
 
 def test_filter_suppresses_out_of_band_and_preserves_in_band():
@@ -120,6 +135,15 @@ def test_cnn_tensor_shape_and_binary_metrics_and_oof_uniqueness():
     validate_oof(rows, {1, 2}, ["a", "b"])
     with pytest.raises(AssertionError):
         validate_oof(pd.concat([rows, rows.iloc[[0]]]), {1, 2}, ["a", "b"])
+
+
+def test_cnn_normalization_statistics_are_fit_only_on_training_windows():
+    train = np.full((4, 2, 120), 2.0, dtype=np.float32)
+    held_out = np.full((2, 2, 120), 1000.0, dtype=np.float32)
+    mean, std = fit_channel_scaler(train)
+    assert np.allclose(mean, 2.0)
+    assert np.allclose(std, 1.0)  # zero variance is safely replaced
+    assert not np.allclose(mean, np.concatenate([train, held_out]).mean(axis=(0, 2), keepdims=True))
 
 
 def test_metric_undefined_values_are_null():

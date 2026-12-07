@@ -43,6 +43,17 @@ def _binary_f1(y_true: np.ndarray, y_pred: np.ndarray) -> float:
     return float(2 * tp / (2 * tp + fp + fn)) if 2 * tp + fp + fn else 0.0
 
 
+def fit_channel_scaler(training_windows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Fit per-channel z-score statistics from training windows only."""
+    train = np.asarray(training_windows, dtype=np.float32)
+    if train.ndim != 3 or not np.isfinite(train).all():
+        raise ValueError("training_windows must be finite [n, channels, samples]")
+    mean = train.mean(axis=(0, 2), keepdims=True)
+    std = train.std(axis=(0, 2), keepdims=True)
+    std[std < 1e-8] = 1.0
+    return mean, std
+
+
 def fit_cnn(windows: np.ndarray, y: np.ndarray, train_indices: np.ndarray, val_indices: np.ndarray, model_path: Path, seed: int = 42, max_epochs: int = 30, patience: int = 5, requested_batch_size: int = 64) -> tuple[FoGCNN, dict[str, Any], np.ndarray, float, str, int]:
     """Fit scaler on training windows only, select checkpoint by validation F1."""
     random.seed(seed)
@@ -54,9 +65,7 @@ def fit_cnn(windows: np.ndarray, y: np.ndarray, train_indices: np.ndarray, val_i
         torch.backends.cudnn.benchmark = False
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     train = np.asarray(windows[train_indices], dtype=np.float32)
-    mean = train.mean(axis=(0, 2), keepdims=True)
-    std = train.std(axis=(0, 2), keepdims=True)
-    std[std < 1e-8] = 1.0
+    mean, std = fit_channel_scaler(train)
     # Persist exact train-only scaling values with the model checkpoint.
     x_train = np.nan_to_num((train - mean) / std, copy=False)
     x_val = np.nan_to_num((windows[val_indices].astype(np.float32) - mean) / std, copy=False)
