@@ -10,3 +10,12 @@
 - Scientific gate: patient-level split; fit normalizers, selectors, and balancing only on training data; retain independent recording boundaries; cite only verified dataset label definitions.
 - OOF gate: patient-disjoint train/validation/test; each subject is external test once; every model uses the same test windows exactly once.
 - Reproducibility gate: verify preprocessing, feature, split, and fold-run cache keys before reuse.
+- Advanced config gate: `scripts/run_advanced.py` verifies raw file checksums and writes the complete immutable experiment configuration before fitting; incompatible caches fail instead of silently reusing.
+- Advanced leakage gate: train-only transformations, class weights, and mRMR; validation-only model/threshold/ensemble selection; test predictions are produced only after those choices are frozen.
+- Advanced OOF gate: each model/variant must contain the same 8,988 `window_id` values exactly once before pooled metrics or paired comparisons.
+- Baseline preservation gate: compare baseline result/checkpoint SHA256 values with `artifacts/results/advanced/experiment_config.json`; never stage raw data, new checkpoints, result arrays, or figures.
+- Event evaluation gate: distinguish timestamp-discontinuous recordings and sensor-invalid subsegments; report raw/evaluable event denominators and false alarms per evaluable no-FoG hour.
+- Event coverage gate: a prediction is unscored only when at least 50% of its duration overlaps raw FoG events below the processed-coverage threshold; partial incidental overlap remains a false alarm.
+- Cost reporting gate: when candidate-search duration already includes model fits, the cost plot uses that recorded total without adding selected-model fit time again.
+- Summary completeness gate: `oof_manifest.json` is `complete` only when all required D4-D13 model variants pass exact-once pooled OOF validation; otherwise it lists missing variants and says `partial`.
+- Presentation gate: identify this as exploratory model development, report threshold and fold variability, and disclose offline `sosfiltfilt` preprocessing.

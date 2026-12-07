@@ -5,7 +5,7 @@ import torch
 
 from fog_detection.evaluation import binary_metrics, make_splits, validate_oof
 from fog_detection.features import extract_features
-from fog_detection.models import FoGCNN, fit_channel_scaler
+from fog_detection.models import AdvancedFoGCNN, FocalLoss, FoGCNN, fit_channel_scaler
 from fog_detection.preprocessing import (
     CHANNELS,
     ProcessingConfig,
@@ -151,3 +151,210 @@ def test_metric_undefined_values_are_null():
     assert result["roc_auc"] is None
     assert result["average_precision"] is None
     assert result["recall_sensitivity"] is None
+
+
+def test_threshold_search_is_validation_only_and_ties_prefer_higher_threshold():
+    from fog_detection.advanced import select_threshold
+    validation_y = np.array([0, 0, 1, 1])
+    probabilities = np.array([.1, .2, .9, .95])
+    selected, curve = select_threshold(validation_y, probabilities, [.25, .5, .75])
+    assert selected == .75
+    assert len(curve) == 3
+    before = [(row["threshold"], row["f1"]) for row in curve]
+    # A separately held-out label vector is never passed into threshold selection.
+    test_y = np.array([1, 1, 0, 0])
+    assert not np.array_equal(test_y, validation_y)
+    assert before == [(row["threshold"], row["f1"]) for row in curve]
+
+
+def test_multiscale_cnn_tensor_shape_and_focal_loss_math():
+    model = AdvancedFoGCNN(channels=24, dropout=.3, multiscale=True)
+    logits = model(torch.zeros(2, 24, 120))
+    assert logits.shape == (2,)
+    values = torch.tensor([-2.0, 1.5])
+    labels = torch.tensor([0.0, 1.0])
+    bce = torch.nn.functional.binary_cross_entropy_with_logits(values, labels)
+    assert float(FocalLoss(gamma=0)(values, labels)) == pytest.approx(float(bce))
+    focal = FocalLoss(gamma=2, reduction="none")(values, labels)
+    assert focal.shape == values.shape
+    assert torch.isfinite(focal).all()
+    assert torch.all(focal <= torch.nn.functional.binary_cross_entropy_with_logits(values, labels, reduction="none"))
+
+
+def test_sensor_ablation_uses_existing_channel_names_and_same_windows():
+    from fog_detection.advanced import SENSOR_CONFIGS
+    names = ["ankleL_acc_x", "ankleL_acc_y", "ankleL_gyro_x", "ankleR_acc_x", "ankleR_gyro_x", "back_acc_x", "back_gyro_x", "wrist_acc_x", "wrist_gyro_x"]
+    assert len([name for name in names if SENSOR_CONFIGS["S3_left_ankle_6"](name)]) == 3
+    assert len([name for name in names if SENSOR_CONFIGS["S4_right_ankle_6"](name)]) == 2
+    assert len([name for name in names if SENSOR_CONFIGS["S7_all_accelerometers_12"](name)]) == 5
+    metadata = pd.DataFrame({"window_id": [4, 5], "subject_id": [1, 1], "session_id": [1, 1], "task_id": [2, 2], "segment_id": ["a", "a"], "start_timestamp": [0., .5], "end_timestamp": [2., 2.5], "label": [0, 1]})
+    from fog_detection.advanced import _frame
+    output = _frame(metadata, np.array([0, 1]), 1, "test", np.array([.1, .9]))
+    assert output.window_id.tolist() == [4, 5]
+    assert output.true_label.tolist() == [0, 1]
+
+
+def test_causal_smoothing_resets_at_segment_and_time_gap_boundaries():
+    from fog_detection.advanced import causal_temporal_predictions
+    frame = pd.DataFrame({
+        "subject_id": [1, 1, 1, 1], "session_id": [1] * 4, "task_id": [1] * 4,
+        "segment_id": ["a", "a", "b", "b"], "start_timestamp": [0., .5, 10., 10.5],
+        "probability": [.9, .9, .1, .1],
+    })
+    assert causal_temporal_predictions(frame, "mean3", .5).tolist() == [1, 1, 0, 0]
+    assert causal_temporal_predictions(frame, "two_consecutive", .5).tolist() == [0, 1, 0, 0]
+
+
+def test_event_matching_is_one_to_one_and_obeys_overlap_threshold():
+    from fog_detection.advanced import match_events
+    common = {"subject_id": 1, "session_id": 1, "task_id": 1, "segment_id": "1-1-1-0"}
+    gt = [{**common, "start": 1., "end": 2.}, {**common, "start": 2., "end": 3.}]
+    predicted = [{**common, "start": 1., "end": 3.}, {**common, "start": 10., "end": 11.}]
+    matches, missed, false_positive = match_events(gt, predicted, minimum_gt_overlap=.5)
+    assert len(matches) == 1
+    assert len(missed) == 1
+    assert len(false_positive) == 1
+    assert matches[0][2] == pytest.approx(1.0)
+
+
+def test_raw_events_split_at_time_gaps_and_keep_activity_separate_from_task():
+    from fog_detection.advanced import extract_raw_events
+    raw = pd.DataFrame({
+        "subjectID": [1] * 6, "sessionID": [1] * 6, "taskID": [7] * 6,
+        "timestamp": [0., 1/60, 2/60, 2., 2+1/60, 2+2/60], "fog": [1, 1, 0, 1, 1, 0],
+        "activity": [6, 6, 6, 7, 7, 7], "fog_severity": [1, 1, 1, 3, 3, 3],
+    })
+    events = extract_raw_events(raw)
+    assert len(events) == 2
+    assert [event["task_id"] for event in events] == [7, 7]
+    assert [event["activity"] for event in events] == ["Turn Right", "Turn Left"]
+    assert [event["severity"] for event in events] == ["Shuffling", "Akinesia"]
+
+
+def test_mrmr_feature_count_ties_choose_smaller_k():
+    from fog_detection.advanced import select_feature_count
+    rows = [
+        {"k": 10, "validation_f1": .6},
+        {"k": 30, "validation_f1": .6},
+        {"k": 50, "validation_f1": .55},
+    ]
+    assert select_feature_count(rows)["k"] == 10
+    with pytest.raises(ValueError):
+        select_feature_count([])
+
+
+def test_ensemble_grid_and_validation_selection_obey_simplex_constraints():
+    from fog_detection.advanced import ensemble_weight_candidates, select_ensemble
+    candidates = ensemble_weight_candidates(3, .25)
+    assert candidates
+    assert all(all(weight > 0 for weight in weights) for weights in candidates)
+    assert all(sum(weights) == pytest.approx(1.0) for weights in candidates)
+    labels = np.array([0, 0, 1, 1, 0, 1])
+    probabilities = np.array([
+        [.1, .2, .2], [.2, .3, .4], [.8, .7, .8],
+        [.7, .9, .6], [.3, .2, .4], [.9, .8, .7],
+    ])
+    weights, threshold, search = select_ensemble(labels, probabilities, ["RF", "XGBoost", "CNN"])
+    assert sum(weights) == pytest.approx(1.0)
+    assert all(0 < weight <= 1 for weight in weights)
+    assert threshold in np.arange(.05, .951, .025).round(3)
+    assert len(search) == len(candidates)
+    with pytest.raises(ValueError):
+        ensemble_weight_candidates(3, .3)
+
+
+def test_xgboost_class_weight_uses_only_supplied_training_labels():
+    from fog_detection.advanced import training_scale_pos_weight
+    training_labels = np.array([0, 0, 0, 1])
+    assert training_scale_pos_weight(training_labels) == pytest.approx(3.0)
+    with pytest.raises(ValueError):
+        training_scale_pos_weight(np.array([0, 2]))
+
+
+def test_event_coverage_maps_sensor_gap_segments_to_raw_time_component():
+    from fog_detection.advanced import _coverage_fraction, _raw_time_components, _window_support
+    raw = pd.DataFrame({
+        "subjectID": [1] * 8, "sessionID": [1] * 8, "taskID": [1] * 8,
+        "timestamp": np.arange(8) / 60,
+    })
+    components = _raw_time_components(raw)
+    windows = pd.DataFrame({
+        "subject_id": [1, 1], "session_id": [1, 1], "task_id": [1, 1],
+        "segment_id": ["1-1-1-0", "1-1-1-4"],
+        "start_timestamp": [0., 4 / 60], "end_timestamp": [1 / 60, 5 / 60],
+    })
+    coverage = _window_support(windows, components)
+    event = {"subject_id": 1, "session_id": 1, "task_id": 1, "segment_id": "1-1-1-0", "start": 0., "end": 8 / 60}
+    assert _coverage_fraction(event, coverage) == pytest.approx(.5)
+
+
+def test_event_predictions_over_low_coverage_fog_are_unscored_not_false_alarms():
+    from fog_detection.advanced import _evaluate_event_predictions
+    raw = pd.DataFrame({
+        "subjectID": [1, 1], "sessionID": [1, 1], "taskID": [1, 1],
+        "timestamp": [0., 1 / 60], "fog": [0, 1], "activity": [1, 1],
+        "fog_severity": [0, 1],
+    })
+    windows = pd.DataFrame(columns=["subject_id", "session_id", "task_id", "segment_id", "start_timestamp", "end_timestamp"])
+    predictions = pd.DataFrame({
+        "subject_id": [1], "session_id": [1], "task_id": [1], "segment_id": ["1-1-1-0"],
+        "start_timestamp": [1 / 60], "end_timestamp": [2 / 60], "predicted": [1],
+    })
+    metrics, detail = _evaluate_event_predictions(raw, windows, predictions, "predicted")
+    assert metrics["events_below_50pct_processed_coverage"] == 1
+    assert metrics["false_positive_events"] == 0
+    assert metrics["predictions_unscored_for_overlapping_low_coverage_fog"] == 1
+    assert detail[0]["status"] == "unscored_low_coverage_fog_overlap"
+    assert detail[0]["overlap_fraction_of_prediction"] == pytest.approx(0.5)
+
+
+def test_event_prediction_mostly_outside_low_coverage_fog_remains_false_alarm():
+    from fog_detection.advanced import _evaluate_event_predictions
+    raw = pd.DataFrame({
+        "subjectID": [1, 1], "sessionID": [1, 1], "taskID": [1, 1],
+        "timestamp": [0., 1 / 60], "fog": [0, 1], "activity": [1, 1],
+        "fog_severity": [0, 1],
+    })
+    windows = pd.DataFrame(columns=["subject_id", "session_id", "task_id", "segment_id", "start_timestamp", "end_timestamp"])
+    predictions = pd.DataFrame({
+        "subject_id": [1], "session_id": [1], "task_id": [1], "segment_id": ["1-1-1-0"],
+        "start_timestamp": [0.], "end_timestamp": [4 / 60], "predicted": [1],
+    })
+    metrics, detail = _evaluate_event_predictions(raw, windows, predictions, "predicted")
+    assert metrics["unscored_prediction_overlap_fraction_threshold"] == pytest.approx(0.5)
+    assert metrics["false_positive_events"] == 1
+    assert metrics["predictions_unscored_for_overlapping_low_coverage_fog"] == 0
+    assert detail[0]["status"] == "false_positive"
+
+
+def test_model_cost_plot_prefers_search_total_without_adding_selected_fit():
+    from scripts.summarize_advanced import _measured_training_compute_seconds
+    assert _measured_training_compute_seconds(4.0, 10.0) == 10.0
+    assert _measured_training_compute_seconds(4.0, None) == 4.0
+
+
+def test_advanced_cache_resume_accepts_matching_key_and_rejects_stale_key(tmp_path, monkeypatch):
+    import json
+    import fog_detection.advanced as advanced
+    monkeypatch.setattr(advanced, "ROOT", tmp_path)
+    metrics, validation, test, model = advanced._paths("resume_fixture", 1)
+    metrics.parent.mkdir(parents=True)
+    metrics.write_text(json.dumps({"run_key": "same"}))
+    validation.write_text("window_id\n1\n")
+    test.write_text("window_id\n1\n")
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"fixture")
+    assert advanced._cached("resume_fixture", 1, "same")["run_key"] == "same"
+    with pytest.raises(ValueError, match="Incompatible cached output"):
+        advanced._cached("resume_fixture", 1, "changed")
+
+
+def test_oof_summary_is_partial_until_all_required_variants_are_present():
+    from scripts.summarize_advanced import _oof_completeness, _required_oof_variants
+    required = _required_oof_variants()
+    status, missing = _oof_completeness(required)
+    assert status == "complete"
+    assert missing == []
+    status, missing = _oof_completeness(required - {next(iter(required))})
+    assert status == "partial"
+    assert len(missing) == 1

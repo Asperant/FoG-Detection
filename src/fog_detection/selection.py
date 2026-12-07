@@ -49,6 +49,16 @@ class DiscretizedMRMR:
         if not candidate_indices:
             raise ValueError("No non-constant features available for mRMR")
 
+        # Pairwise redundancy does not depend on the selection iteration. Cache
+        # it once instead of recomputing the same mutual information at every
+        # rank (which otherwise grows quadratically with the requested count).
+        redundancy_matrix = np.zeros((len(candidate_indices), len(candidate_indices)), dtype=np.float64)
+        for left in range(len(candidate_indices)):
+            for right in range(left):
+                value = mutual_info_score(discrete[left], discrete[right])
+                redundancy_matrix[left, right] = value
+                redundancy_matrix[right, left] = value
+
         remaining = list(range(len(candidate_indices)))
         selected_local: list[int] = []
         ranking: list[dict[str, float | int | str]] = []
@@ -56,7 +66,7 @@ class DiscretizedMRMR:
         for rank in range(limit):
             scored = []
             for local in remaining:
-                redundancy = float(np.mean([mutual_info_score(discrete[local], discrete[prior]) for prior in selected_local])) if selected_local else 0.0
+                redundancy = float(np.mean([redundancy_matrix[local, prior] for prior in selected_local])) if selected_local else 0.0
                 score = relevance[local] - redundancy
                 scored.append((score, relevance[local], -candidate_indices[local], local, redundancy))
             score, rel, _, best, redundancy = max(scored)

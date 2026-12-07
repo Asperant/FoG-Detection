@@ -41,3 +41,23 @@
 - Likelihood: high
 - Mitigation: class-weighted models, report sensitivity/specificity/F1/AP, pooled OOF metrics, and patient results against a majority-class baseline.
 - Status: watching
+
+## R7 — Previously inspected outer folds
+- Category: evaluation / scientific validity
+- Impact: advanced model selection can overfit the already viewed external folds; reported metrics are not an untouched external estimate.
+- Likelihood: high
+- Mitigation: label Task 09 exploratory, keep every new selection rule validation-only, and recommend a new independent cohort for confirmatory evaluation.
+- Status: disclosed
+
+## R8 — Heterogeneous model probability calibration
+- Category: model selection
+- Impact: validation-selected soft-voting weights can favor an overconfident component and may not transfer across patients.
+- Likelihood: medium
+- Mitigation: keep a small fixed weight grid, select weights only on validation, report component results and calibration limitation.
+- Status: watching
+
+## R9 — Offline event timing
+- Category: scientific validity
+- Impact: window post-processing and `sosfiltfilt` can make offline onset offsets look like real-time latency.
+- Likelihood: medium
+- Mitigation: keep smoothing causal within each segment, report onset differences as offline quantities, and state that raw filtering remains non-causal.

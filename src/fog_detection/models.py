@@ -29,6 +29,60 @@ class FoGCNN(nn.Module):
         return self.head(self.features(x)).squeeze(-1)
 
 
+class AdvancedFoGCNN(nn.Module):
+    """Baseline-shaped CNN or compact parallel multi-scale variant."""
+
+    def __init__(self, channels: int, dropout: float = 0.3, multiscale: bool = False):
+        super().__init__()
+        self.multiscale = multiscale
+        if multiscale:
+            self.branches = nn.ModuleList([
+                nn.Sequential(nn.Conv1d(channels, 16, kernel_size=k, padding=k // 2), nn.BatchNorm1d(16), nn.ReLU(), nn.MaxPool1d(2))
+                for k in (3, 7, 15)
+            ])
+            self.features = nn.Sequential(
+                nn.Conv1d(48, 64, kernel_size=3, padding=1), nn.BatchNorm1d(64), nn.ReLU(), nn.MaxPool1d(2),
+                nn.Conv1d(64, 96, kernel_size=3, padding=1), nn.BatchNorm1d(96), nn.ReLU(), nn.AdaptiveAvgPool1d(1),
+            )
+            self.head = nn.Sequential(nn.Flatten(), nn.Dropout(dropout), nn.Linear(96, 1))
+        else:
+            self.branches = None
+            self.features = nn.Sequential(
+                nn.Conv1d(channels, 32, kernel_size=7, padding=3), nn.BatchNorm1d(32), nn.ReLU(), nn.MaxPool1d(2),
+                nn.Conv1d(32, 64, kernel_size=5, padding=2), nn.BatchNorm1d(64), nn.ReLU(), nn.MaxPool1d(2),
+                nn.Conv1d(64, 128, kernel_size=3, padding=1), nn.BatchNorm1d(128), nn.ReLU(), nn.AdaptiveAvgPool1d(1),
+            )
+            self.head = nn.Sequential(nn.Flatten(), nn.Dropout(dropout), nn.Linear(128, 1))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.branches is not None:
+            x = torch.cat([branch(x) for branch in self.branches], dim=1)
+        return self.head(self.features(x)).squeeze(-1)
+
+
+class FocalLoss(nn.Module):
+    """Binary focal loss computed from logits without probability clipping."""
+
+    def __init__(self, gamma: float = 2.0, reduction: str = "mean"):
+        super().__init__()
+        if gamma < 0:
+            raise ValueError("gamma must be non-negative")
+        if reduction not in {"none", "mean", "sum"}:
+            raise ValueError("reduction must be none, mean, or sum")
+        self.gamma = float(gamma)
+        self.reduction = reduction
+
+    def forward(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        targets = targets.to(dtype=logits.dtype)
+        log_pt = -torch.nn.functional.binary_cross_entropy_with_logits(logits, targets, reduction="none")
+        loss = -torch.pow(1.0 - torch.exp(log_pt), self.gamma) * log_pt
+        if self.reduction == "sum":
+            return loss.sum()
+        if self.reduction == "mean":
+            return loss.mean()
+        return loss
+
+
 def fit_random_forest(x_train: np.ndarray, y_train: np.ndarray, seed: int = 42) -> tuple[RandomForestClassifier, float]:
     model = RandomForestClassifier(n_estimators=200, max_depth=None, min_samples_leaf=2, max_features="sqrt", class_weight="balanced", random_state=seed, n_jobs=4)
     start = time.perf_counter()

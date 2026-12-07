@@ -12,3 +12,15 @@
 10. mRMR quantiles and CNN channel z-score parameters are learned only from each training fold.
 11. OOF predictions use identical window IDs for all three models and contain one prediction per window/model.
 12. Synthetic end-to-end smoke exercises preprocessing, selection, splits, RF/CNN, and metrics without saving synthetic study outputs.
+13. Threshold and candidate selection consume validation data only; equal F1 ties follow the fixed deterministic rules.
+14. The advanced cache resumes only when the saved run key matches and rejects stale output sets.
+15. mRMR ranking is fitted on training indices only; cached pairwise redundancy gives the same deterministic ranking objective; feature-count ties choose smaller `k`.
+16. Multi-scale CNN output shape, stable logits focal loss, and train-only CNN normalization/class weights are checked.
+17. Sensor ablation retains the identical `window_id` set; coverage-only candidate window gains are reported separately and are not treated as model scores.
+18. Ensemble weights are nonnegative, sum to one, and are selected only with validation predictions.
+19. Event matching is one-to-one, uses a fixed overlap rule, maps sensor-invalid subsegments to their raw continuous time component, and resets at timestamp gaps.
+20. Pooled OOF validation requires all 8,988 expected test window IDs exactly once per model/variant.
+21. Advanced runs preserve baseline result and checkpoint SHA256 values and raw dataset checksums.
+22. An event prediction is unscored only when at least 50% of its duration overlaps raw FoG events with under-50% processed coverage; mostly No-FoG predictions remain false alarms.
+23. The pooled summary manifest lists missing required model variants and reports `partial` until every D4-D13 variant is present.
+24. Model cost summaries use search totals that include candidate fits without adding the selected fit a second time.
