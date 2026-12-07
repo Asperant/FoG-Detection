@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools==75.8.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fog-detection"
+version = "0.1.0"
+description = "Patient-independent Freezing of Gait analysis from FoG-STAR IMU data"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "numpy==2.2.6",
+  "pandas==2.3.3",
+  "scipy==1.15.3",
+  "scikit-learn==1.7.2",
+  "torch==2.14.1",
+  "matplotlib==3.10.9",
+  "jupyterlab==4.6.7",
+  "pytest==9.2.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
