@@ -113,7 +113,7 @@ def process_dataset(frame: pd.DataFrame, output_dir: Path, input_hash: str = "un
             raw_candidates = _raw_candidates(labels, times, expected_dt, config)
             raw_candidate_count += len(raw_candidates)
             sid = str(int(key[0])) if pd.notna(key[0]) else "unknown"
-            stats = sample_rows.setdefault(sid, {"rows": 0, "valid_after_fill": 0, "lost_rows": 0, "fog_rows": 0, "fog_lost_rows": 0, "nofog_rows": 0, "nofog_lost_rows": 0})
+            stats = sample_rows.setdefault(sid, {"rows": 0, "valid_after_fill": 0, "lost_rows": 0, "short_filter_segment_rows": 0, "fog_rows": 0, "fog_lost_rows": 0, "nofog_rows": 0, "nofog_lost_rows": 0, "short_filter_fog_rows": 0, "short_filter_nofog_rows": 0})
             stats["rows"] += len(group)
             values = group[channels].to_numpy(dtype=np.float64)
             time_segments = _split_at_time_gaps(times, expected_dt)
@@ -147,6 +147,9 @@ def process_dataset(frame: pd.DataFrame, output_dir: Path, input_hash: str = "un
                     segments.append((time_start + cursor, time_end))
                 for seg_start, seg_end in segments:
                     if seg_end - seg_start <= padlen:
+                        stats["short_filter_segment_rows"] += seg_end - seg_start
+                        stats["short_filter_fog_rows"] += int(np.count_nonzero(labels[seg_start:seg_end] == 1))
+                        stats["short_filter_nofog_rows"] += int(np.count_nonzero(labels[seg_start:seg_end] == 0))
                         continue
                     filtered = sosfiltfilt(sos, values[seg_start:seg_end], axis=0)
                     segment_id = f"{int(key[0])}-{int(key[1])}-{int(key[2])}-{seg_start}"
@@ -209,11 +212,21 @@ def process_dataset(frame: pd.DataFrame, output_dir: Path, input_hash: str = "un
     array_path, metadata_path = output_dir / "windows.npz", output_dir / "window_metadata.csv"
     np.savez_compressed(array_path, windows=np.stack(windows).astype(np.float32), channels=np.asarray(chosen[1]), cache_key=np.asarray(cache_key))
     pd.DataFrame(metadata).to_csv(metadata_path, index=False)
+    for stats in quality["sample_loss_by_subject"].values():
+        stats["total_lost_rows_including_short_filter_segments"] = stats["lost_rows"] + stats["short_filter_segment_rows"]
+        stats["total_lost_fog_rows"] = stats["fog_lost_rows"] + stats["short_filter_fog_rows"]
+        stats["total_lost_nofog_rows"] = stats["nofog_lost_rows"] + stats["short_filter_nofog_rows"]
+    raw_fog_subjects = sorted(int(sid) for sid, rows in frame.groupby("subjectID", sort=True, observed=True) if rows["fog"].eq(1).any())
+    window_fog_subjects = sorted({int(row["subject_id"]) for row in metadata if row["label"] == 1})
     report = {
         "config": asdict(config), "cache_key": cache_key, "input_hash": input_hash, "selected_sensor_configuration": chosen[0], "selected_channels": chosen[1],
         "channel_selection_rule": "first configuration meeting >=80% candidate-window retention, >=70% retention in each binary class, and no subject entirely lost; candidates and retention use sensor coverage only",
         "attempted_configurations": attempted, "filter": {"type": "Butterworth bandpass", "order": config.filter_order, "low_hz": config.low_hz, "high_hz": config.high_hz, "sampling_rate_hz": config.fs_hz, "method": "scipy.signal.sosfiltfilt", "sos_padlen": int(padlen), "short_segments_dropped": "segments of length <= sosfiltfilt padlen"},
         "windows": {k: v for k, v in quality.items() if k not in ("sample_loss_by_subject", "filled_values_by_channel")},
+        "raw_sample_label_counts": {str(int(label)): int(count) for label, count in frame["fog"].value_counts().sort_index().items()},
+        "raw_subjects_with_fog": raw_fog_subjects,
+        "window_subjects_with_fog": window_fog_subjects,
+        "subjects_with_raw_fog_but_no_positive_windows": sorted(set(raw_fog_subjects) - set(window_fog_subjects)),
         "filled_values_by_channel": quality["filled_values_by_channel"], "sample_loss_by_subject": quality["sample_loss_by_subject"],
         "outputs": {"windows": str(array_path), "metadata": str(metadata_path)},
     }
