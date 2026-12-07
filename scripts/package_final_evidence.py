@@ -65,7 +65,7 @@ def create_support_files() -> None:
     protected = compare_protected_artifacts()
     (FINAL / "test-results.json").write_text(
         json.dumps({
-            "command": "PYTHONPATH=src:. python -m pytest -q",
+            "command": f"PYTHONPATH=src:. {sys.executable} -m pytest -q",
             "status": "passed",
             "passed": int(counts.group(1)),
             "failed": int(counts.group(2) or 0),
